@@ -24,6 +24,9 @@ container.
   metadata and the MP4 tags, typed — see [Metadata document](#metadata-document-json).
   An optional `streamInfo` object from the schedule item (match, commentator,
   …) is copied into it as is.
+* Optional eFabrica delivery (`EFABRICA_URL` + `EFABRICA_TOKEN`): after the
+  object is stored in S3, the same file is also POSTed to the eFabrica document
+  API, with its own retry schedule — see [eFabrica upload](#efabrica-upload).
 
 ## Breaking changes in 1.1.0
 
@@ -113,6 +116,11 @@ container.
   writes the source's video (plus the same audio) to an MPEG-TS file per run,
   and the upload builds a `.mp4` from it next to the `.m4a` — see
   [Video companion](#video-companion-record_video).
+* **S3 first, then eFabrica.** With `EFABRICA_URL`/`EFABRICA_TOKEN` set, the
+  stored file is also POSTed to eFabrica as the last step of the upload attempt.
+  The audio in S3 always wins: an eFabrica problem is retried on its own
+  schedule (the local capture stays on disk meanwhile) and never blocks or
+  changes the bucket object — see [eFabrica upload](#efabrica-upload).
 
 State machine per session:
 
@@ -453,6 +461,105 @@ neither a `HEAD` nor an MP4 parser:
   Recordings uploaded before this feature have no document; kept mode
   (`UPLOAD_DISABLED=true`) writes none.
 
+### eFabrica upload
+
+Off unless `EFABRICA_URL` **and** `EFABRICA_TOKEN` are set (one without the
+other is a startup error; both are ignored with a warning in kept mode,
+`UPLOAD_DISABLED=true`). Every stored recording is then also sent to the
+eFabrica document API as one `multipart/form-data` `POST` to
+`EFABRICA_URL?api_token=<token>`. `EFABRICA_URL` is the full endpoint (e.g.
+`https://audio.livesport.digital/api/v1/documents/`) and must not contain
+`api_token` itself.
+
+| Form field | Value |
+|---|---|
+| `file` | The stored audio file (`audio/mp4` for `.m4a`, `audio/aac` for the raw `.aac` fallback), file name = last path element of the object key (`match-x.m4a`, `match-x-2.m4a`, `match-x.aac`) |
+| `title` | `{YYYY-MM-DD} {language} {home} x {away}` — see below |
+| `description` | `Label: value` lines — see below |
+| `source_name` | Same as the file name |
+| `source_url`, `start_at`, `end_at`, `account_id` | Sent, always empty |
+
+**Title.** The non-empty parts of: the schedule start date in `KEY_DATE_TZ`
+(same date as the key's folder; falls back to the session start, then now), the
+`streamInfo` `language`, and the teams — `homeParticipantName x
+awayParticipantName` when both exist, else `participantNames`, else the item
+`name`, else the recording id. Cut to 255 characters. Examples:
+`2026-09-02 cs Sparta Praha x Slavia Praha`; without `language`
+`2026-09-02 Sparta Praha x Slavia Praha`; without `streamInfo`
+`2026-09-02 Test a`. `streamInfo` is read leniently (a missing field, another
+type or a non-object is just skipped) and **only here**; the `.json` metadata
+document still carries it verbatim.
+
+**Description.** One `Label: value` line per known fact, in this order, lines
+without a value omitted, cut to 8000 characters: `Match`, `Sport`,
+`Competition`, `Language`, `Commentator`, `Stream type` (with ` (relay of …)`),
+`Match start`, `Match end`, `Match ID`, `Match hash`, `Stream ID`, `Recording`
+(item name), `Recording ID`, `Scheduled`, `Recorded` (RFC 3339 in
+`KEY_DATE_TZ`), `Duration` (when known), `Parts` (when merged), `File` (object
+key), then every other scalar top-level `streamInfo` key, sorted, as
+`key: value`. The source URL is never included. Example:
+
+```
+Match: Sparta Praha x Slavia Praha
+Sport: Football
+Competition: Chance Liga
+Language: cs
+Commentator: Jan Novák
+Stream type: commentator
+Match start: 2026-09-02T18:45:00Z
+Match ID: 123456
+Match hash: AbCd1234
+Stream ID: s-42
+Recording: Sparta Praha - Slavia Praha (cs)
+Recording ID: match-123456-cs
+Scheduled: 2026-09-02T20:30:00+02:00 – 2026-09-02T22:45:00+02:00
+Recorded: 2026-09-02T20:25:03+02:00 – 2026-09-02T22:50:00+02:00
+Duration: 2h24m57s
+File: recordings/2026-09-02/match-123456-cs.m4a
+```
+
+**Delivery policy** (see [ADR-0005](docs/adr/0005-efabrica-document-upload.md)):
+
+* **S3 first.** eFabrica is contacted only after the audio object is stored and
+  verified. The step runs inside the upload attempt (the main `.m4a` path and
+  the raw `.aac` fallback) and sends the file that attempt built.
+* **At-least-once per stored object version**, exactly once in normal
+  operation. The outcome is recorded on the session sidecar and `/api`
+  (`efabricaUploadedAt`, `efabricaAttempts`, `efabricaError`,
+  `efabricaAbandoned`).
+* **Merges.** Every newly stored version is posted. If a later session is
+  merged into an object that was already delivered, eFabrica gets a second,
+  complete document with the same title and `source_name`; the API is
+  POST-only, so the older, shorter one stays. Renamed keys (`-2`) and the
+  `.aac` fallback are separate objects, hence separate documents.
+* **Retry.** A failed POST keeps the recording `finalized` with the local
+  capture on disk; `lastError` starts with `efabrica: `. The retry downloads
+  the stored object again and posts it (audio is not re-uploaded). Schedule:
+  1 min, doubling up to 1 h, at most 30 attempts (about 24 h). This is
+  separate from the S3 backoff: it does not count in
+  `uploads_total{result="failure"}` or `upload_oldest_pending_age_seconds`;
+  see `recorder_efabrica_pending`. On the raw fallback a retry moves the
+  sessions to the stored `.aac` key instead of remuxing again.
+* **Abandon.** A permanent refusal (HTTP 400, 413, 414, 415, 422), a missing or
+  empty file, a low disk, or the 30th failed attempt gives up the step: the
+  capture is then deleted, `efabricaError` stays in the sidecar and `/api`,
+  `recorder_efabrica_uploads_total{result="abandoned"}` is counted, an Error is
+  logged and the `EFabricaUploadsAbandoned` alert fires. The audio is complete
+  in S3 and can be sent by hand. A recording waiting for its next retry checks
+  for a low disk every 5 s, so the capture is freed within seconds of
+  `MIN_FREE_DISK` being crossed, not when the backoff runs out. Every other failure — including 401, 403, 404,
+  405 and redirects (never followed) — is retried, so a wrong token or URL can
+  be fixed inside the window.
+* **No backfill.** Recordings uploaded before the feature was enabled are not
+  sent.
+* **Accepted duplicate windows.** A crash between the server's 2xx and the
+  sidecar write, or a timeout after the server accepted the file, may produce a
+  duplicate document on retry.
+* **Secrets.** The token is scrubbed from every error, log line, sidecar and
+  `/api` field; it is never in metrics or the startup banner. Success is a 2xx
+  status only (the response body is not interpreted; a 512-byte excerpt of an
+  error body is logged).
+
 ### Video companion (`RECORD_VIDEO`)
 
 Off by default; with it off nothing on this page changes. With
@@ -603,6 +710,18 @@ Durations accept Go syntax (`90s`, `5m`, `1h30m`) or plain seconds; sizes accept
 | `UPLOAD_BACKOFF_MAX` | `5m` | Cap for the retry backoff (blocked uploads retry every 15 min). |
 | `UPLOAD_MIN_THROUGHPUT` | `128KiB` | Assumed minimum upload speed (bytes/s); one attempt may take 10 min + size ÷ throughput before it is retried. |
 | `UPLOAD_DISABLED` | `false` | Keep recordings locally (state `kept`). ¹ S3 variables are then optional. |
+
+**eFabrica upload** (optional, see [eFabrica upload](#efabrica-upload))
+
+| Variable | Default | Description |
+|---|---|---|
+| `EFABRICA_URL` | – | Full endpoint of the document API, `http(s)://…` without `api_token` (e.g. `https://audio.livesport.digital/api/v1/documents/`). Must be set together with `EFABRICA_TOKEN`. Unset = feature off; ignored with a warning when `UPLOAD_DISABLED=true`. |
+| `EFABRICA_TOKEN` | – | API token, sent as the `api_token` query parameter. Secret: never logged, stored or shown in `/api`. |
+
+**Housekeeping**
+
+| Variable | Default | Description |
+|---|---|---|
 | `RETENTION_UPLOADED` | `24h` | How long uploaded/failed sidecars stay visible in the API before they are removed. |
 | `MIN_FREE_DISK` | `2GiB` | Refuse to start new recordings below this free space. |
 
@@ -655,7 +774,8 @@ Durations accept Go syntax (`90s`, `5m`, `1h30m`) or plain seconds; sizes accept
 | `GET /api/system` | Host view via `/proc` (CPU %, load, memory, process count), container cgroup view (memory usage/limit, CPU cores used/quota, throttling, pids, OOM kills), disk of `DATA_DIR`, and the recorder process itself (RSS, CPU, goroutines, FDs). |
 
 Secrets never leave the process: URLs are shown with credentials and query values
-redacted, header values are replaced by `***`.
+redacted, header values are replaced by `***`, and the eFabrica token
+(`EFABRICA_TOKEN`) is scrubbed from every error text.
 
 Example (abridged):
 
@@ -713,6 +833,12 @@ Per-recording diagnostic fields (in each `recordings.items[]` entry):
   `videoError` (last reason the `.mp4` was skipped — the `.m4a` was still
   uploaded), `outputVideoFile` (kept mode: local path of `<session>.mp4`).
   `runs[].videoFiles` lists the run's MPEG-TS capture files.
+* eFabrica (only with `EFABRICA_URL`/`EFABRICA_TOKEN`; `recordings.efabricaEnabled`
+  tells whether it is on): `efabricaUploadedAt` (the document was accepted),
+  `efabricaAttempts` (failed POSTs so far), `efabricaError` (last reason; the
+  token is redacted), `efabricaAbandoned` (given up — the audio is in S3, the
+  document was not delivered). While eFabrica is being retried, `lastError`
+  starts with `efabrica: `.
 
 ## Prometheus metrics
 
@@ -733,6 +859,8 @@ documented list):
 | `uploads_total{result}`, `upload_bytes_total`, `upload_duration_seconds` (histogram 1 s – 1 h), `uploads_pending`, `upload_pending_bytes`, `uploads_in_progress`, `uploads_blocked`, `upload_oldest_pending_age_seconds`, `recordings_failed` | | Upload pipeline |
 | `remux_total{result}` (`success`\|`failure`\|`nospace`), `remux_duration_seconds` (histogram 0.5 s – 600 s), `remux_transcoded_total` | | ADTS → `.m4a` remux (the copy-vs-transcode decision and how long it takes) |
 | `video_builds_total{kind,result}` (`kind`: `black`\|`copy`\|`transcode`, `result`: `success`\|`failure`; plus `kind="none",result="nospace"`: the disk fits the audio but not the companion), `video_capture_disabled_total{reason}` (`output-error`\|`empty-runs`) | counter | `.mp4` video companion (`RECORD_VIDEO=true`): how each companion was built, and sessions whose video capture was turned off (the rest of the session is black in their `.mp4`) |
+| `efabrica_uploads_total{result}` (`success`\|`failure`\|`abandoned`) | counter | POSTs to eFabrica: each attempt, and recordings given up (permanent refusal, low disk or 30 failures) |
+| `efabrica_pending` | gauge | Recordings stored in S3 and waiting for an eFabrica retry (not part of `uploads_pending`-age alerts) |
 | `metadata_uploads_total{result}` (`success`\|`failure`) | counter | Puts of the `.json` metadata document stored next to every recording |
 | `upload_merges_total`, `upload_fallback_total`, `object_key_renames_total{reason}` (`conflict`\|`out-of-order`\|`parts-cap`\|`no-conditional-writes`\|`remux-failed`) | counter | One-object-per-recording bookkeeping: how often parts merged into an existing object, fell back to a raw `.aac` upload, or a key had to be renamed because the object under it wasn't safe to merge into |
 | `recordings_on_disk_bytes`, `disk_free_bytes{path}`, `disk_used_percent{path}`, `disk_low` | gauge | Local storage |
@@ -747,6 +875,12 @@ Ready-made alert rules and a Grafana dashboard are in `example/alerts.yml` and
 `example/grafana/`.
 
 ## Deployment notes
+
+**eFabrica egress.** With `EFABRICA_URL` set the recorder needs outbound HTTPS
+to the eFabrica host (`audio.livesport.digital:443` for the default endpoint).
+Behind a firewall without it, recordings still reach S3 but their captures
+stay on disk until the 30 attempts (about 24 h) run out — watch
+`recorder_efabrica_pending` and the `EFabricaUploadsRetrying` alert.
 
 **Cloudflare R2.** Create a bucket, then an R2 API token with *Object Read & Write*
 limited to that bucket — **read** is now required, not just write, because
@@ -866,7 +1000,8 @@ SCHEDULE_URL=http://127.0.0.1:8081/schedule.json UPLOAD_DISABLED=true DATA_DIR=/
 
 Layout: `cmd/recorder` (main, subcommands) · `internal/config` (env) ·
 `internal/schedule` (fetch/parse/cache) · `internal/recorder` (state machine, ffmpeg
-supervisor, sidecars, upload queue, API views) · `internal/storage` (S3/R2) ·
+supervisor, sidecars, upload queue, eFabrica step, API views) · `internal/storage` (S3/R2) ·
+`internal/efabrica` (eFabrica document API client) ·
 `internal/adts` (ADTS parsing, tail trimming, run scanning, homogeneous-chunk
 detection) · `internal/remux` (ADTS → `.m4a` via ffmpeg: copy path, transcode
 fallback, probe, extract; TS/ADTS → `.mp4` video companion: black, concat,
@@ -883,6 +1018,9 @@ server, Prometheus rules, Grafana dashboard).
 | `restarts` climbing with `exits[].reason = demux-error` | The origin returned 5xx or timed out on a live-playlist reload. ffmpeg retries a failed reload exactly once and then exits 0 (logging a trailing `[error] Error during demuxing`), so the supervisor restarts. `-reconnect*` options do **not** apply to segment/reload requests, so they cannot help here. Fixes: ask the origin to stop returning 5xx on reloads, and raise `hls_list_size` on the origin to a 30–60 s DVR window so a single failed reload is not fatal. |
 | `Found duplicated MOOV Atom. Skipped it` in ffmpeg output | Benign. With fMP4/CMAF live HLS the ffmpeg hls demuxer re-fetches and re-pushes `init.mp4` before every segment (~every 5 s) and the mov reader warns about the second moov; timing comes from `moof`/`tfdt`, so nothing is lost for copy or transcode. The recorder filters it out of `lastStderr`/`lastError` and counts it in `recorder_ffmpeg_stderr_suppressed_total{reason="duplicate_moov"}`. No ffmpeg option suppresses it; the only way to remove it at the source is an MPEG-TS segmenter (`-hls_segment_type mpegts`) on the origin. |
 | File grows but upload never happens | Uploads happen only after the window closes. Then check `uploads.blocked`, `lastError` (`AccessDenied`, `NoSuchBucket` …), `recorder_upload_oldest_pending_age_seconds`. |
+| `lastError` starts with `efabrica: HTTP 401`/`403`/`404` | The eFabrica token or URL is wrong. The audio is already in S3. The step is retried (1 min doubling to 1 h, 30 attempts, about a day), so fixing `EFABRICA_TOKEN`/`EFABRICA_URL` and restarting inside that window delivers it. |
+| `efabricaError` with `HTTP 413`/`415`/`422`, `efabricaAbandoned: true` | eFabrica refused the file (too large, wrong type, rejected title/description). Abandoned at once, no retry; the audio is in S3 — send it by hand. |
+| `recorder_efabrica_pending` > 0 for long, captures not deleted | eFabrica is unreachable or failing; see `lastError`/`efabricaAttempts`. Disk and `uploads_pending` stay up until it recovers or gives up. |
 | `/readyz` 503 | No schedule loaded yet (URL unreachable and no cache), disk below `MIN_FREE_DISK`, or shutting down. |
 | Recording stopped unexpectedly | `finishReason`: `ended` (end passed — check `end`/`stopLate`), `removed` (item absent from a successful fetch), `rotated` (`MAX_SESSION_DURATION`). |
 | `another recorder instance is already using DATA_DIR` | Two containers share the volume — run one per data directory. |

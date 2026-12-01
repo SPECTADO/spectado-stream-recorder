@@ -64,6 +64,22 @@ type Remuxer interface {
 	Probe(ctx context.Context, path string) (remux.Result, error)
 }
 
+// EFabrica posts a stored recording to the eFabrica document API (VAT-1030).
+// It is called only after the audio object is stored in S3, with the file that
+// was stored. nil on the Manager means the step is off.
+type EFabrica interface {
+	// Post sends one document. A *PermanentError means retrying cannot help
+	// (the server refused this file); every other error is retried. Neither
+	// the response nor an error may contain the API token.
+	Post(ctx context.Context, d EFabricaDocument) (response string, err error)
+}
+
+// EFabricaDocument is one multipart POST: the file part and the text fields.
+type EFabricaDocument struct {
+	Path, FileName, ContentType    string // the file part
+	Title, Description, SourceName string
+}
+
 // ErrObjectExists is returned by an Uploader when the key is already taken by
 // a different object (conditional put failed). The manager picks a new key.
 var ErrObjectExists = errors.New("object already exists with different content")
@@ -153,6 +169,9 @@ type Manager struct {
 	uploadWG     sync.WaitGroup
 	stopWG       sync.WaitGroup
 	keyLocks     keyedLocks // serialises everything that touches one object key
+
+	efab     EFabrica             // nil = no eFabrica upload (under mu)
+	efabNext map[string]time.Time // object key -> no eFabrica POST before (under mu)
 }
 
 // NewManager creates a Manager. up may be nil to keep recordings locally.
@@ -179,6 +198,7 @@ func NewManager(cfg *config.Config, log *slog.Logger, met *metrics.Metrics, up U
 		nospaceLogged:      map[string]time.Time{},
 		warnedSafeID:       map[string]struct{}{},
 		warnedKeys:         map[string]struct{}{},
+		efabNext:           map[string]time.Time{},
 		diskFree:           func() (uint64, bool) { return 0, false },
 		videoNoSpaceBudget: videoNoSpaceGiveUp,
 		uploadCtx:          uctx,
@@ -204,6 +224,14 @@ func (m *Manager) SetRemuxer(r Remuxer) {
 	if r != nil {
 		m.rx = r
 	}
+}
+
+// SetEFabrica installs the eFabrica client (nil = off). Call it before
+// Recover: an upload loop that already runs reads it on its next attempt.
+func (m *Manager) SetEFabrica(c EFabrica) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.efab = c
 }
 
 // remuxer returns the installed remuxer (read under the lock so SetRemuxer can
@@ -927,7 +955,7 @@ func (m *Manager) persist() {
 		samples = append(samples, sample{ar, int(ar.pid.Load())})
 	}
 	var onDisk, pendingBytes int64
-	var pending, failed, blocked int
+	var pending, failed, blocked, efWaiting int
 	var oldest time.Time
 	for _, s := range m.sessions {
 		switch s.State {
@@ -941,6 +969,12 @@ func (m *Manager) persist() {
 			if s.UploadBlocked {
 				blocked++
 			}
+			// Waiting for an eFabrica retry: the audio is already in S3, so it
+			// must not age the S3 signal (UploadStuck); it has its own gauge.
+			if s.EFabricaAttempts > 0 && s.EFabricaETag == "" {
+				efWaiting++
+				continue
+			}
 			if s.SessionEnd != nil && (oldest.IsZero() || s.SessionEnd.Before(oldest)) {
 				oldest = *s.SessionEnd
 			}
@@ -953,6 +987,7 @@ func (m *Manager) persist() {
 	m.met.UploadPendingBytes.Set(float64(pendingBytes))
 	m.met.UploadsBlocked.Set(float64(blocked))
 	m.met.UploadsFailedFinal.Set(float64(failed))
+	m.met.EFabricaPending.Set(float64(efWaiting))
 	if oldest.IsZero() {
 		m.met.UploadOldestPendingAge.Set(0)
 	} else {
@@ -1155,6 +1190,12 @@ type RecordingView struct {
 	VideoUploaded     bool   `json:"videoUploaded,omitempty"`
 	VideoError        string `json:"videoError,omitempty"`
 	OutputVideoFile   string `json:"outputVideoFile,omitempty"` // kept mode: the local .mp4
+	// eFabrica document upload: see Session. Abandoned = given up on (the audio
+	// is in S3 without a document).
+	EFabricaUploadedAt *time.Time `json:"efabricaUploadedAt,omitempty"`
+	EFabricaAttempts   int        `json:"efabricaAttempts,omitempty"`
+	EFabricaError      string     `json:"efabricaError,omitempty"`
+	EFabricaAbandoned  bool       `json:"efabricaAbandoned,omitempty"`
 }
 
 // UploadStats summarises upload queue state.
@@ -1186,6 +1227,8 @@ func (m *Manager) Recordings() []RecordingView {
 			RemuxFailures: s.RemuxFailures, Transcoded: s.Transcoded,
 			Video: s.Video, VideoSource: s.VideoSource, VideoCaptureError: redactLine(s.VideoCaptureError),
 			VideoUploaded: s.VideoUploaded, VideoError: redactLine(s.VideoError), OutputVideoFile: s.OutputVideoFile,
+			EFabricaUploadedAt: s.EFabricaUploadedAt, EFabricaAttempts: s.EFabricaAttempts,
+			EFabricaError: redactLine(s.EFabricaError), EFabricaAbandoned: s.EFabricaETag != "" && s.EFabricaUploadedAt == nil,
 		}
 		// exits[] and runs[] are shown for ALL states so finished/uploaded items
 		// still reveal why they restarted and where each run's clock sits; copy
@@ -1242,6 +1285,7 @@ func (m *Manager) State() any {
 	info := m.info
 	active := len(m.active)
 	diskLow := m.diskLow.Load()
+	efabEnabled := m.efab != nil
 	var st UploadStats
 	for _, s := range m.sessions {
 		switch s.State {
@@ -1266,12 +1310,13 @@ func (m *Manager) State() any {
 	return map[string]any{
 		"schedule": info,
 		"recordings": map[string]any{
-			"active":         active,
-			"ffmpeg":         m.FFmpegProcessCount(),
-			"diskLow":        diskLow,
-			"uploadsEnabled": m.up != nil,
-			"items":          recs,
-			"uploads":        st,
+			"active":          active,
+			"ffmpeg":          m.FFmpegProcessCount(),
+			"diskLow":         diskLow,
+			"uploadsEnabled":  m.up != nil,
+			"efabricaEnabled": efabEnabled,
+			"items":           recs,
+			"uploads":         st,
 		},
 	}
 }

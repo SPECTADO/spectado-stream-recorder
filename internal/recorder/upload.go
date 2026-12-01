@@ -197,6 +197,29 @@ func (m *Manager) uploadLoop(s *Session) {
 		}
 		immediate = 0
 
+		// The audio is stored; only its eFabrica document is missing. Not an
+		// S3 failure: no upload attempt, no failure metric, and the S3 backoff
+		// is left alone. The capture stays until the step is finished.
+		var ef *efabricaRetryError
+		if errors.As(err, &ef) {
+			next := time.Now().Add(ef.wait)
+			m.mu.Lock()
+			s.State = StateFinalized
+			s.LastError = err.Error()
+			s.UploadBlocked = false
+			s.NextUploadAt = &next
+			_ = s.save()
+			m.mu.Unlock()
+			log.Warn("the recording is stored; the eFabrica upload will be retried", "error", err, "retryIn", ef.wait.String())
+			// Wakes early on a low disk: the next attempt abandons the step
+			// so the capture is freed and new recordings can start.
+			if !m.waitEFabricaRetry(ctx, ef.wait) {
+				finish()
+				return
+			}
+			continue
+		}
+
 		var perm *PermanentError
 		blocked := errors.As(err, &perm)
 		wait := backoff
@@ -362,6 +385,13 @@ func (m *Manager) uploadOnce(ctx context.Context, s *Session, key string) error 
 			if c, err = m.convergeVideo(ctx, key, s.ID, remote, log); err != nil {
 				return err
 			}
+		}
+		// An earlier attempt stored the object and stopped before its eFabrica
+		// step finished (failed, shutdown, crash): finish it now.
+		sum := m.summarize(present, remote)
+		sum.parts = remote.parts // summarize counts the stored members twice
+		if err := m.ensureEFabrica(ctx, present, key, info, sum, dir, tmpID, log); err != nil {
+			return err
 		}
 		return m.completeGroup(present, key, info.ETag, c, log)
 	}
@@ -538,10 +568,19 @@ func (m *Manager) uploadOnce(ctx context.Context, s *Session, key string) error 
 	if merging {
 		m.met.UploadMergesTotal.Inc()
 	}
+	members := append(toAdd, present...)
 
-	// 9. Both the sessions that were already in the object and the ones this
-	//    attempt added are done.
-	return m.completeGroup(append(toAdd, present...), key, etag,
+	// 9. eFabrica (EFABRICA_URL) gets the version just stored, from the local
+	//    file that was uploaded. A failure here never touches the object: the
+	//    loop retries the step alone (the next attempt finds every session in
+	//    the manifest and goes through ensureEFabrica).
+	if err := m.sendToEFabrica(ctx, members, key, etag, out, objectContentType, sum, res.Duration, res.Size, log); err != nil {
+		return err
+	}
+
+	// 10. Both the sessions that were already in the object and the ones this
+	//     attempt added are done.
+	return m.completeGroup(members, key, etag,
 		completion{transcoded: transcoded, duration: res.Duration, video: vdone.video, videoErr: vdone.videoErr,
 			videoHeld: vdone.videoHeld}, log)
 }
@@ -1105,7 +1144,12 @@ func (m *Manager) uploadFallback(ctx context.Context, group []*Session, toAdd, p
 		log.Warn("the raw capture is already stored under the fallback key; completing without uploading", "key", fbKey)
 		m.forgetKey(key)
 		done.duration = duration
-		return m.completeGroup(append(toAdd, present...), fbKey, info.ETag, done, log)
+		members := append(toAdd, present...)
+		if err := m.ensureEFabrica(ctx, members, fbKey, info, sum, dir, tmpID, log); err != nil {
+			m.moveToStoredKey(members, fbKey, log)
+			return err
+		}
+		return m.completeGroup(members, fbKey, info.ETag, done, log)
 	}
 
 	out := filepath.Join(dir, ".tmp-upload-"+tmpID+".aac")
@@ -1145,7 +1189,29 @@ func (m *Manager) uploadFallback(ctx context.Context, group []*Session, toAdd, p
 	// must not greet the next recording that computes the same key.
 	m.forgetKey(key)
 	done.duration = duration
-	return m.completeGroup(append(toAdd, present...), fbKey, etag, done, log)
+	members := append(toAdd, present...)
+	if err := m.sendToEFabrica(ctx, members, fbKey, etag, out, fallbackContentType, sum, duration, size, log); err != nil {
+		m.moveToStoredKey(members, fbKey, log)
+		return err
+	}
+	return m.completeGroup(members, fbKey, etag, done, log)
+}
+
+// moveToStoredKey points the sessions at the fallback key their audio is now
+// stored under, when the attempt stops before completeGroup (an eFabrica
+// retry, a shutdown). Left on the .m4a key, the next attempt would remux
+// again with a fresh failure count, and a remux that happens to succeed then
+// would store the recording a second time; on the .aac key it finds every
+// session in that object's manifest and only finishes the eFabrica step.
+func (m *Manager) moveToStoredKey(members []*uploadMember, key string, log *slog.Logger) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, mem := range members {
+		mem.s.setKey(key)
+		if err := mem.s.save(); err != nil {
+			log.Warn("save sidecar", "session", mem.s.SessionID, "error", err)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

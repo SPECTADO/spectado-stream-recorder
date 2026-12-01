@@ -347,6 +347,10 @@ func redactLine(line string) string {
 	return urlRe.ReplaceAllStringFunc(line, RedactURL)
 }
 
+// RedactLine is redactLine for other packages (the eFabrica client scrubs its
+// errors with it before they reach the recorder).
+func RedactLine(s string) string { return redactLine(s) }
+
 // stderrBuffer splits ffmpeg's stderr into lines, keeps the last few and
 // forwards a rate-limited subset to the logger.
 type stderrBuffer struct {

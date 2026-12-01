@@ -69,6 +69,10 @@ type Metrics struct {
 	ObjectKeyRenamesTotal  *prometheus.CounterVec // reason=conflict|out-of-order|parts-cap|no-conditional-writes|remux-failed
 	MetadataUploadsTotal   *prometheus.CounterVec // result=success|failure (the .json metadata document)
 
+	// eFabrica document upload (EFABRICA_URL), after the S3 object is stored.
+	EFabricaUploadsTotal *prometheus.CounterVec // result=success|failure|abandoned
+	EFabricaPending      prometheus.Gauge       // stored in S3, waiting for an eFabrica retry
+
 	// Remux (ADTS -> .m4a, on the upload path and in kept mode).
 	RemuxTotal           *prometheus.CounterVec // result=success|failure|nospace
 	RemuxDuration        prometheus.Histogram
@@ -227,6 +231,12 @@ func New(version string) *Metrics {
 	for _, r := range []string{"success", "failure"} {
 		m.MetadataUploadsTotal.WithLabelValues(r)
 	}
+	m.EFabricaUploadsTotal = counterVec("efabrica_uploads_total",
+		"POSTs of stored recordings to the eFabrica document API by result; abandoned = given up on (the audio is in S3 without a document).", "result")
+	for _, r := range []string{"success", "failure", "abandoned"} {
+		m.EFabricaUploadsTotal.WithLabelValues(r)
+	}
+	m.EFabricaPending = gauge("efabrica_pending", "Recordings stored in S3 and waiting for an eFabrica upload retry.")
 
 	m.RemuxTotal = counterVec("remux_total", "ADTS-to-.m4a remuxes by result.", "result")
 	for _, r := range []string{"success", "failure", "nospace"} {

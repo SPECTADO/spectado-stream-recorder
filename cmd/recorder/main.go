@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/spectado/stream-recorder/internal/config"
+	"github.com/spectado/stream-recorder/internal/efabrica"
 	"github.com/spectado/stream-recorder/internal/httpapi"
 	"github.com/spectado/stream-recorder/internal/metrics"
 	"github.com/spectado/stream-recorder/internal/recorder"
@@ -96,6 +97,7 @@ func run() error {
 		"dataDir", cfg.DataDir, "httpAddr", cfg.HTTPAddr, "uploads", !cfg.UploadDisabled,
 		"bucket", cfg.S3Bucket, "codec", cfg.AudioCodec, "bitrate", cfg.AudioBitrate,
 		"keyDateTz", cfg.KeyDateTZ, "recordVideo", cfg.RecordVideo,
+		"efabrica", cfg.EFabricaURL != "" && !cfg.UploadDisabled, // never the URL or token
 		"startEarly", cfg.RecordStartEarly.String(), "stopLate", cfg.RecordStopLate.String())
 	// Configuration that loaded but is not what the operator probably meant
 	// (e.g. a variable a later version removed). Logged once, never fatal.
@@ -144,6 +146,15 @@ func run() error {
 	}
 
 	mgr := recorder.NewManager(cfg, log, met, up, version)
+	// eFabrica posts what S3 stored, so kept mode has nothing to send (Load
+	// warned about it). Installed before Recover so recovered uploads use it.
+	if !cfg.UploadDisabled && cfg.EFabricaURL != "" {
+		ec, err := efabrica.New(cfg, version)
+		if err != nil {
+			return err
+		}
+		mgr.SetEFabrica(ec)
+	}
 	caps := recorder.DetectFFmpegCapabilities(ctx, ffPath)
 	// The video companion needs libx264 (black picture for audio-only sources,
 	// transcode fallback): fail at startup, not on the first upload hours later.

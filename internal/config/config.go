@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -47,6 +48,12 @@ type Config struct {
 	UploadBackoffMax    time.Duration
 	UploadMinThroughput int64 // bytes/s assumed when computing the per-attempt upload deadline
 	UploadDisabled      bool  // keep recordings locally (testing)
+
+	// eFabrica upload. Every stored recording is also posted to the eFabrica
+	// document API; both empty means off. The token travels in the query
+	// string, so neither value is ever logged or shown.
+	EFabricaURL   string // full endpoint, e.g. https://audio.livesport.digital/api/v1/documents/
+	EFabricaToken string // secret: the api_token query parameter
 
 	// Recording.
 	RecordStartEarly        time.Duration
@@ -122,6 +129,9 @@ func Load() (*Config, error) {
 	c.UploadBackoffMax = envDuration(&errs, "UPLOAD_BACKOFF_MAX", 5*time.Minute)
 	c.UploadMinThroughput = envBytes(&errs, "UPLOAD_MIN_THROUGHPUT", 128*1024)
 	c.UploadDisabled = envBool(&errs, "UPLOAD_DISABLED", false)
+
+	c.EFabricaURL = strings.TrimSpace(os.Getenv("EFABRICA_URL"))
+	c.EFabricaToken = strings.TrimSpace(os.Getenv("EFABRICA_TOKEN"))
 
 	c.RecordStartEarly = envDuration(&errs, "RECORD_START_EARLY", 10*time.Second)
 	c.RecordStopLate = envDuration(&errs, "RECORD_STOP_LATE", 30*time.Second)
@@ -272,6 +282,26 @@ func Load() (*Config, error) {
 			if c.S3AccessKeyID == "" || c.S3SecretAccessKey == "" {
 				errs = append(errs, errors.New("S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY are required"))
 			}
+		}
+	}
+
+	// eFabrica: no message quotes either value — the URL may carry a token a
+	// careless operator pasted into it, and the token is a secret.
+	if (c.EFabricaURL == "") != (c.EFabricaToken == "") {
+		errs = append(errs, errors.New("EFABRICA_URL and EFABRICA_TOKEN must be set together"))
+	}
+	if c.EFabricaURL != "" {
+		u, err := url.Parse(c.EFabricaURL)
+		switch {
+		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			(!strings.HasPrefix(c.EFabricaURL, "http://") && !strings.HasPrefix(c.EFabricaURL, "https://")):
+			errs = append(errs, errors.New("EFABRICA_URL must start with http:// or https://"))
+		case u.Query().Has("api_token"):
+			errs = append(errs, errors.New("EFABRICA_URL must not contain api_token; set EFABRICA_TOKEN"))
+		}
+		if c.EFabricaToken != "" && c.UploadDisabled {
+			c.Warnings = append(c.Warnings,
+				"EFABRICA_URL is ignored with UPLOAD_DISABLED=true (kept mode stores nothing remotely)")
 		}
 	}
 

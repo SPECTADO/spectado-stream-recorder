@@ -16,6 +16,7 @@ var envKeys = []string{
 	"S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_PREFIX",
 	"S3_FORCE_PATH_STYLE", "S3_CHECKSUM_ALGORITHM", "S3_CONDITIONAL_PUT",
 	"UPLOAD_CONCURRENCY", "UPLOAD_PART_SIZE", "UPLOAD_BACKOFF_MAX", "UPLOAD_DISABLED",
+	"EFABRICA_URL", "EFABRICA_TOKEN",
 	"RECORD_START_EARLY", "RECORD_STOP_LATE", "MAX_SESSION_DURATION", "MAX_RECORDINGS",
 	"FFMPEG_PATH", "FFPROBE_PATH", "FFPROBE_TIMEOUT", "PROBE_CONCURRENCY", "AUDIO_CODEC", "AUDIO_BITRATE",
 	"FFMPEG_USER_AGENT", "FFMPEG_RW_TIMEOUT", "FFMPEG_STALL_TIMEOUT", "FFMPEG_RESTART_BACKOFF_MIN",
@@ -118,6 +119,8 @@ func TestLoad_Defaults(t *testing.T) {
 		{"UploadPartSize", c.UploadPartSize, int64(16 << 20)},
 		{"UploadBackoffMax", c.UploadBackoffMax, 5 * time.Minute},
 		{"UploadDisabled", c.UploadDisabled, true},
+		{"EFabricaURL", c.EFabricaURL, ""},
+		{"EFabricaToken", c.EFabricaToken, ""},
 		{"RecordStartEarly", c.RecordStartEarly, 10 * time.Second},
 		{"RecordStopLate", c.RecordStopLate, 30 * time.Second},
 		{"MaxSessionDuration", c.MaxSessionDuration, time.Duration(0)},
@@ -222,6 +225,79 @@ func TestLoad_S3Required(t *testing.T) {
 		if c.UploadConcurrency != 2 || c.UploadPartSize != 5<<20 {
 			t.Errorf("upload = concurrency %d part %d", c.UploadConcurrency, c.UploadPartSize)
 		}
+	})
+}
+
+// s3Env is a complete upload configuration plus overrides.
+func s3Env(extra map[string]string) map[string]string {
+	m := map[string]string{
+		"SCHEDULE_URL": testURL, "S3_ENDPOINT": "https://acc.r2.cloudflarestorage.com",
+		"S3_BUCKET": "recordings", "S3_ACCESS_KEY_ID": "k", "S3_SECRET_ACCESS_KEY": "s",
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+// TestLoad_EFabrica covers the eFabrica document upload: off by default, both
+// values required together, and no error or warning ever quotes the token (it
+// travels in the query string, so a leaked message is a leaked credential).
+func TestLoad_EFabrica(t *testing.T) {
+	const endpoint = "https://audio.livesport.digital/api/v1/documents/"
+	const token = "s3cr3t-T0KEN"
+	noToken := func(t *testing.T, err error, warnings []string) {
+		t.Helper()
+		if err != nil && strings.Contains(err.Error(), token) {
+			t.Errorf("error quotes the token: %v", err)
+		}
+		for _, w := range warnings {
+			if strings.Contains(w, token) || strings.Contains(w, "livesport") {
+				t.Errorf("warning quotes the token or URL: %q", w)
+			}
+		}
+	}
+
+	t.Run("set and trimmed", func(t *testing.T) {
+		setEnv(t, s3Env(map[string]string{"EFABRICA_URL": "  " + endpoint + " ", "EFABRICA_TOKEN": " " + token + "  "}))
+		c := mustLoad(t)
+		if c.EFabricaURL != endpoint || c.EFabricaToken != token {
+			t.Fatalf("EFabricaURL = %q token = %q, want trimmed values", c.EFabricaURL, c.EFabricaToken)
+		}
+		if len(c.Warnings) != 0 {
+			t.Fatalf("warnings = %v", c.Warnings)
+		}
+	})
+	t.Run("URL without token", func(t *testing.T) {
+		setEnv(t, s3Env(map[string]string{"EFABRICA_URL": endpoint}))
+		mustFail(t, "EFABRICA_URL and EFABRICA_TOKEN must be set together")
+	})
+	t.Run("token without URL", func(t *testing.T) {
+		setEnv(t, s3Env(map[string]string{"EFABRICA_TOKEN": token}))
+		noToken(t, mustFail(t, "EFABRICA_URL and EFABRICA_TOKEN must be set together"), nil)
+	})
+	t.Run("bad scheme", func(t *testing.T) {
+		for _, u := range []string{"ftp://audio.livesport.digital/api/v1/documents/", "audio.livesport.digital/api", "https://"} {
+			setEnv(t, s3Env(map[string]string{"EFABRICA_URL": u, "EFABRICA_TOKEN": token}))
+			err := mustFail(t, "EFABRICA_URL must start with http:// or https://")
+			noToken(t, err, nil)
+			if strings.Contains(err.Error(), "livesport") {
+				t.Errorf("error quotes the URL: %v", err)
+			}
+		}
+	})
+	t.Run("token inside the URL", func(t *testing.T) {
+		setEnv(t, s3Env(map[string]string{"EFABRICA_URL": endpoint + "?api_token=" + token, "EFABRICA_TOKEN": token}))
+		noToken(t, mustFail(t, "EFABRICA_URL must not contain api_token; set EFABRICA_TOKEN"), nil)
+	})
+	t.Run("ignored in kept mode", func(t *testing.T) {
+		setEnv(t, localEnv(map[string]string{"EFABRICA_URL": endpoint, "EFABRICA_TOKEN": token}))
+		c := mustLoad(t)
+		if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "UPLOAD_DISABLED=true") ||
+			!strings.Contains(c.Warnings[0], "ignored") {
+			t.Fatalf("warnings = %v, want the kept-mode warning", c.Warnings)
+		}
+		noToken(t, nil, c.Warnings)
 	})
 }
 
