@@ -1,0 +1,102 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__spoor"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 15,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook session-start || exec npx --yes --prefer-offline spoor-memory@0.10.1 hook session-start"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook post-tool-use || exit 0"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 15,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook stop || exit 0"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 5,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook report || exit 0"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 5,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook report || exit 0"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 5,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook report || exit 0"
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "timeout": 5,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook report || exit 0"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 3,
+            "command": "command -v spoor >/dev/null 2>&1 && exec spoor hook report || exit 0"
+          }
+        ]
+      }
+    ]
+  }
+}

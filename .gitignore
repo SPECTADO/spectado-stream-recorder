@@ -11,3 +11,5 @@
 .idea/
 .vscode/
 coverage.out
+.claude/settings.local.json
+.spoor/
