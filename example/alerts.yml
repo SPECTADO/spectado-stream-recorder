@@ -101,3 +101,20 @@ groups:
         annotations:
           summary: "Recordings were skipped (reason: {{ $labels.reason }})"
           description: "{{ $value | printf \"%.0f\" }} scheduled recordings were not started in the last 10 minutes on {{ $labels.instance }} because of {{ $labels.reason }}."
+
+      - alert: EFabricaUploadsAbandoned
+        expr: increase(recorder_efabrica_uploads_total{result="abandoned"}[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Recordings were not delivered to eFabrica (given up)"
+          description: "{{ $value | printf \"%.0f\" }} recording(s) were abandoned for eFabrica in the last hour on {{ $labels.instance }} (permanent refusal, low disk or 30 failed attempts). The audio is complete in S3; see efabricaError in /api/recordings and upload it by hand."
+
+      - alert: EFabricaUploadsRetrying
+        expr: recorder_efabrica_pending > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Recordings are waiting for an eFabrica retry for over an hour"
+          description: "{{ $value | printf \"%.0f\" }} recording(s) stored in S3 are still waiting to be posted to eFabrica on {{ $labels.instance }}. Check the token and URL (lastError starts with \"efabrica:\"); local captures stay on disk meanwhile."

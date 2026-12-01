@@ -6,7 +6,9 @@
   match/commentator metadata in `/recorderSchedule` as `streamInfo`, the
   recorder stores it 1:1, no schema check), Claude (design)
 - **Tags:** schedule, metadata
-- **Related:** [ADR-0003](0003-json-metadata-document.md)
+- **Related:** [ADR-0003](0003-json-metadata-document.md); amended by
+  [ADR-0005](0005-efabrica-document-upload.md) (a few named fields are read
+  leniently for the eFabrica upload only)
 
 ## Context
 

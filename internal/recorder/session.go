@@ -148,6 +148,18 @@ type Session struct {
 	RemuxFailures int    `json:"remuxFailures,omitempty"`
 	OutputFile    string `json:"outputFile,omitempty"` // kept mode: the local .m4a produced from the capture
 
+	// eFabrica document upload (EFABRICA_URL), recorded on every session of the
+	// object so a retry, a restart or a sibling's loop knows the step's outcome.
+	// EFabricaETag is the S3 ETag of the version the step finished with
+	// (delivered or abandoned); "" while it is pending. EFabricaUploadedAt is
+	// set on a 2xx only, so ETag set + UploadedAt nil means abandoned.
+	// EFabricaAttempts counts failed POSTs, EFabricaError is the last one
+	// (redacted: never the URL or token). setKey leaves them alone.
+	EFabricaETag       string     `json:"efabricaETag,omitempty"`
+	EFabricaUploadedAt *time.Time `json:"efabricaUploadedAt,omitempty"`
+	EFabricaAttempts   int        `json:"efabricaAttempts,omitempty"`
+	EFabricaError      string     `json:"efabricaError,omitempty"`
+
 	// Video companion (RECORD_VIDEO). Video is pinned when the session is
 	// created and never changes afterwards, so flipping the switch never
 	// changes what an already running/finished session produces. The capture

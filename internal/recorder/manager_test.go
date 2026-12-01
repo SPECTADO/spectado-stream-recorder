@@ -1444,6 +1444,11 @@ func TestLoadSessionOldSidecarZeroValues(t *testing.T) {
 	if s.Restarts != 2 || s.Bytes != 123 {
 		t.Fatalf("existing fields lost: %+v", s)
 	}
+	// eFabrica (1.4.0): an older sidecar has no outcome, which is "none".
+	if s.EFabricaETag != "" || s.EFabricaUploadedAt != nil || s.EFabricaAttempts != 0 || s.EFabricaError != "" {
+		t.Fatalf("old sidecar should have no eFabrica outcome: %q %v %d %q",
+			s.EFabricaETag, s.EFabricaUploadedAt, s.EFabricaAttempts, s.EFabricaError)
+	}
 }
 
 func TestRecordingsViewRedactsSecrets(t *testing.T) {
