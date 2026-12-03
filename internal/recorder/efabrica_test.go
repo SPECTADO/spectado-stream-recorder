@@ -918,9 +918,12 @@ func TestEFabricaDiskLowWakesAWaitingRetry(t *testing.T) {
 	if ef.count() != 1 || got.EFabricaETag == "" || got.EFabricaUploadedAt != nil {
 		t.Fatalf("POSTs %d efabrica %q/%v", ef.count(), got.EFabricaETag, got.EFabricaUploadedAt)
 	}
-	if _, err := os.Stat(s.FilePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("capture should be removed to free the disk: %v", err)
-	}
+	// The state flips before the sidecar is fsynced and the file deleted
+	// (completeGroup), so the removal is waited for, not read at once.
+	waitFor(t, 3*time.Second, "capture removed to free the disk", func() bool {
+		_, err := os.Stat(s.FilePath())
+		return errors.Is(err, os.ErrNotExist)
+	})
 	if n := counterValue(t, m, "recorder_efabrica_uploads_total", map[string]string{"result": "abandoned"}); n != 1 {
 		t.Fatalf("abandoned metric = %v", n)
 	}
