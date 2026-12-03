@@ -1,3 +1,6 @@
+---
+spoor_id: f83d6d86-4da4-43c5-830d-25c8dca6af34
+---
 # ADR-0004: Opaque `streamInfo` from the schedule into the metadata document
 
 - **Status:** Accepted

@@ -1,3 +1,6 @@
+---
+spoor_id: b30120e8-f7e9-42d1-b04c-9014426d6417
+---
 # ADR-0003: `.json` metadata document next to every recording
 
 - **Status:** Accepted

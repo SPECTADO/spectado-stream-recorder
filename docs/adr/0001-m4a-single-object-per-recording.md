@@ -1,3 +1,6 @@
+---
+spoor_id: 840459c3-a927-4baa-995e-e9845bbef1c1
+---
 # ADR-0001: Remux to .m4a and merge every recording into one bucket object
 
 - **Status:** Accepted

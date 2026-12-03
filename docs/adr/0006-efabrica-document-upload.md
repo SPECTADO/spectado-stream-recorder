@@ -1,4 +1,7 @@
-# ADR-0005: Also post every stored recording to the eFabrica document API
+---
+spoor_id: aa6e0942-6cfa-4746-8fca-887bc316208e
+---
+# ADR-0006: Also post every stored recording to the eFabrica document API
 
 - **Status:** Accepted
 - **Date:** 2026-12-01

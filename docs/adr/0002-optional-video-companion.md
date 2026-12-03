@@ -1,3 +1,6 @@
+---
+spoor_id: f3548535-dcc4-4f5d-8aa8-11ad9b35a41e
+---
 # ADR-0002: Optional `.mp4` video companion next to the `.m4a`
 
 - **Status:** Accepted
