@@ -378,6 +378,9 @@ func TestParse_InvalidItems(t *testing.T) {
 		{"stallTimeout negative", obj(`"id":"x"`, fSource, fStart, fEnd, `"stallTimeout":"-5s"`), "x", "stallTimeout must be between 0 and 6h"},
 		{"stall_timeout too large", obj(`"id":"x"`, fSource, fStart, fEnd, `"stall_timeout":"7h"`), "x", "stallTimeout must be between 0 and 6h"},
 		{"stallTimeout invalid", obj(`"id":"x"`, fSource, fStart, fEnd, `"stallTimeout":"later"`), "x", `stallTimeout: invalid duration "later"`},
+		{"minProgressRatio too large", obj(`"id":"x"`, fSource, fStart, fEnd, `"minProgressRatio":1.5`), "x", "minProgressRatio must be a number between 0 and 1"},
+		{"min_progress_ratio negative", obj(`"id":"x"`, fSource, fStart, fEnd, `"min_progress_ratio":-0.1`), "x", "minProgressRatio must be a number between 0 and 1"},
+		{"minProgressRatio not a number", obj(`"id":"x"`, fSource, fStart, fEnd, `"minProgressRatio":"half"`), "x", "minProgressRatio must be a number between 0 and 1"},
 		{"insecureTLS string", obj(`"id":"x"`, fSource, fStart, fEnd, `"insecureTLS":"yes"`), "x", "insecureTLS must be a boolean"},
 		{"insecureTLS number", obj(`"id":"x"`, fSource, fStart, fEnd, `"insecure_tls":1`), "x", "insecureTLS must be a boolean"},
 	}
@@ -555,6 +558,18 @@ func TestParse_OptionalFields(t *testing.T) {
 	}
 	if b, _ := s.Get("b"); b.StallTimeout == nil || b.StallTimeout.D() != 6*time.Hour {
 		t.Errorf("b.StallTimeout = %v", b.StallTimeout)
+	}
+
+	// minProgressRatio: 0 (off) is a real value, not "unset"; snake_case works.
+	s = mustParse(t, arr(valid("a", `"minProgressRatio":0`), valid("b", `"min_progress_ratio":0.25`), valid("c")), time.UTC)
+	if a, _ := s.Get("a"); a.MinProgressRatio == nil || *a.MinProgressRatio != 0 {
+		t.Errorf("a.MinProgressRatio = %v, want 0", a.MinProgressRatio)
+	}
+	if b, _ := s.Get("b"); b.MinProgressRatio == nil || *b.MinProgressRatio != 0.25 {
+		t.Errorf("b.MinProgressRatio = %v, want 0.25", b.MinProgressRatio)
+	}
+	if c, _ := s.Get("c"); c.MinProgressRatio != nil {
+		t.Errorf("c.MinProgressRatio = %v, want unset", *c.MinProgressRatio)
 	}
 }
 

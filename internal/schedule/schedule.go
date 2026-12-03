@@ -71,7 +71,10 @@ type Item struct {
 	StartEarly   *Duration         `json:"startEarly,omitempty"`   // per-item override
 	StopLate     *Duration         `json:"stopLate,omitempty"`     // per-item override
 	StallTimeout *Duration         `json:"stallTimeout,omitempty"` // per-item override (>= 5s)
-	InsecureTLS  bool              `json:"insecureTLS,omitempty"`  // skip TLS verification for this source
+	// MinProgressRatio overrides FFMPEG_MIN_PROGRESS_RATIO for this item
+	// (0..1, 0 turns the slow-stream watchdog off).
+	MinProgressRatio *float64 `json:"minProgressRatio,omitempty"`
+	InsecureTLS      bool     `json:"insecureTLS,omitempty"` // skip TLS verification for this source
 	// StreamInfo is opaque metadata about the stream (match, commentator, ...)
 	// supplied by the schedule source. It is not validated, only carried 1:1
 	// into the recording's .json metadata document.
@@ -354,6 +357,13 @@ func parseItem(raw json.RawMessage, loc *time.Location) (Item, error) {
 			}
 			*f.dst = &d
 		}
+	}
+	if raw, ok := get("minProgressRatio", "min_progress_ratio"); ok {
+		var r float64
+		if err := json.Unmarshal(raw, &r); err != nil || r < 0 || r > 1 {
+			return it, errors.New("minProgressRatio must be a number between 0 and 1")
+		}
+		it.MinProgressRatio = &r
 	}
 	if raw, ok := get("insecureTLS", "insecure_tls"); ok {
 		if err := json.Unmarshal(raw, &it.InsecureTLS); err != nil {

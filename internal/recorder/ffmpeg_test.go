@@ -182,23 +182,27 @@ func TestClassifyExit(t *testing.T) {
 	exit := errors.New("exit status 1")
 	write := errors.New("no space")
 	cases := []struct {
-		name                          string
-		runErr, werr                  error
-		diskFull, killed, stallKilled bool
-		errorLine                     string
-		want                          string
+		name             string
+		runErr, werr     error
+		diskFull, killed bool
+		watchdog         string
+		errorLine        string
+		want             string
 	}{
-		{"disk-full wins", exit, write, true, false, false, "", "disk-full"},
-		{"write-error", exit, write, false, false, false, "", "write-error"},
-		{"stall beats killed", exit, nil, false, true, true, "", "stall"},
-		{"killed not ours", exit, nil, false, true, false, "", "killed"},
-		{"exit-error beats demux", exit, nil, false, false, false, "Error during demuxing: x", "exit-error"},
-		{"demux-error on exit 0", nil, nil, false, false, false, "[some] Error during demuxing: x", "demux-error"},
-		{"stream-ended", nil, nil, false, false, false, "", "stream-ended"},
-		{"stream-ended ignores non-demux error line", nil, nil, false, false, false, "unrelated error", "stream-ended"},
+		{"disk-full wins", exit, write, true, false, "", "", "disk-full"},
+		{"write-error", exit, write, false, false, "", "", "write-error"},
+		{"stall beats killed", exit, nil, false, true, "stall", "", "stall"},
+		{"slow beats exit-error", exit, nil, false, false, "slow", "", "slow"},
+		{"slow on exit 0 beats demux", nil, nil, false, false, "slow", "Error during demuxing: x", "slow"},
+		{"write-error beats slow", exit, write, false, false, "slow", "", "write-error"},
+		{"killed not ours", exit, nil, false, true, "", "", "killed"},
+		{"exit-error beats demux", exit, nil, false, false, "", "Error during demuxing: x", "exit-error"},
+		{"demux-error on exit 0", nil, nil, false, false, "", "[some] Error during demuxing: x", "demux-error"},
+		{"stream-ended", nil, nil, false, false, "", "", "stream-ended"},
+		{"stream-ended ignores non-demux error line", nil, nil, false, false, "", "unrelated error", "stream-ended"},
 	}
 	for _, c := range cases {
-		if got := classifyExit(c.runErr, c.werr, c.diskFull, c.killed, c.stallKilled, c.errorLine); got != c.want {
+		if got := classifyExit(c.runErr, c.werr, c.diskFull, c.killed, c.watchdog, c.errorLine); got != c.want {
 			t.Errorf("%s: classifyExit = %q, want %q", c.name, got, c.want)
 		}
 	}

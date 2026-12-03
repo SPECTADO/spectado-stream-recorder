@@ -84,7 +84,7 @@ container.
                           │                              │
                           │   sidecar <session>.json     ├─ supervisor goroutine
                           │   (state, bytes, key, …)     │    └─ ffmpeg … -f adts pipe:1 ──▶ append <session>.aac
-                          │                              │       (restart with backoff, stall watchdog)
+                          │                              │       (restart with backoff, stall + slow watchdogs)
                           └─ finalize ─▶ upload queue ──▶ remux (ffmpeg -c:a copy → .m4a) ──▶ S3/R2 (conditional
                                                             (transcode fallback if the           write, verified) ─▶
                                                              stream params changed mid-file)      delete local file
@@ -208,6 +208,7 @@ are ignored.
 | `headers` | no | Extra HTTP headers sent by ffmpeg (auth tokens, referer …). Never exposed by the API. |
 | `startEarly`, `stopLate` | no | Per-item override of `RECORD_START_EARLY` / `RECORD_STOP_LATE` (`"15s"` or seconds). |
 | `stallTimeout` | no | Per-item override of `FFMPEG_STALL_TIMEOUT` (≥ 5 s). |
+| `minProgressRatio` | no | Per-item override of `FFMPEG_MIN_PROGRESS_RATIO` (0–1, `0` turns the slow-stream watchdog off for this item). |
 | `insecureTLS` | no | Skip TLS verification for this source (only relevant with `FFMPEG_TLS_VERIFY=true`). |
 | `streamInfo` / `stream_info` | no | Any JSON value (normally an object) describing the stream — e.g. match, commentator, language, competition. **Not validated**; copied 1:1 into the recording's [metadata document](#metadata-document-json) as `streamInfo`. Changes are picked up while recording (latest value wins). `null` = absent. Visible in `/api/schedule` and the session sidecar, so do not put secrets in it. |
 
@@ -247,7 +248,10 @@ Duplicate `id`s: the first wins. Duplicate explicit `key`s: the second is invali
   (SIGINT ×2, then SIGKILL after `FFMPEG_STOP_GRACE`), sessions are left in state
   `recording` with `suspendedAt` and resume on the next start; in-flight uploads
   get the rest of `SHUTDOWN_TIMEOUT`.
-* **ffmpeg failures**: exits, stalls (no data for `FFMPEG_STALL_TIMEOUT`) and network
+* **ffmpeg failures**: exits, stalls (no data for `FFMPEG_STALL_TIMEOUT`), slow runs
+  (less than `FFMPEG_MIN_PROGRESS_RATIO` × `FFMPEG_PROGRESS_WINDOW` of audio produced
+  over the last `FFMPEG_PROGRESS_WINDOW` — a source that trickles a frame now and then
+  never trips the stall check, but loses the recording just the same) and network
   errors restart ffmpeg with exponential backoff (`FFMPEG_RESTART_BACKOFF_MIN..MAX`)
   for as long as the window is open. The output keeps appending to the same file.
   If ffmpeg rejects one of the optional tuning options (older build, unusual
@@ -742,6 +746,8 @@ Durations accept Go syntax (`90s`, `5m`, `1h30m`) or plain seconds; sizes accept
 | `FFMPEG_USER_AGENT` | `spectado-stream-recorder/1.0` | Sent to stream servers. |
 | `FFMPEG_RW_TIMEOUT` | `10s` | Network I/O timeout inside ffmpeg. |
 | `FFMPEG_STALL_TIMEOUT` | `60s` | Restart ffmpeg when no data arrived for this long (≥ 4× HLS segment duration). |
+| `FFMPEG_PROGRESS_WINDOW` | `2m` | Window of the slow-stream watchdog (≥ 30 s). The first window of every ffmpeg run is a grace period. |
+| `FFMPEG_MIN_PROGRESS_RATIO` | `0.5` | Restart ffmpeg (exit reason `slow`) when a run produced less audio (media time of complete ADTS frames) than this share of the last `FFMPEG_PROGRESS_WINDOW`. `0` = off. |
 | `FFMPEG_RESTART_BACKOFF_MIN` / `_MAX` | `1s` / `30s` | Restart backoff (reset after a run that lasted > 1 min). |
 | `FFMPEG_STOP_GRACE` | `5s` | Time between SIGINT and SIGKILL when stopping ffmpeg. |
 | `FFMPEG_STDERR_LOG` | `warn` | `warn` (warnings/errors, rate-limited 10/min per stream), `debug`, `off`. The last 20 lines are always kept in the API. |
@@ -852,8 +858,8 @@ documented list):
 | `recordings_active`, `ffmpeg_processes` | gauge | Live recordings / ffmpeg children |
 | `recordings_started_total`, `recordings_finished_total{reason}`, `recordings_suspended_total`, `recordings_skipped_total{reason}` | counter | Lifecycle (`reason`: ended, removed, rotated, superseded, error / max_recordings, disk_low) |
 | `recording_bytes_total{id}`, `recording_ffmpeg_running{id}`, `recording_last_data_timestamp_seconds{id}` | per stream | Throughput and liveness per stream (alert on `time() - last_data > 90`) |
-| `ffmpeg_restarts_total{id}`, `ffmpeg_stalls_total`, `ffmpeg_killed_total`, `ffmpeg_spawn_failures_total`, `codec_fallbacks_total`, `write_errors_total` | counter | Stream trouble |
-| `ffmpeg_exits_total{reason}` | counter | ffmpeg runs that ended, classified: `write-error`, `disk-full`, `stall`, `killed`, `exit-error`, `demux-error`, `stream-ended`. A rising `demux-error` share points at the origin failing playlist reloads. |
+| `ffmpeg_restarts_total{id}`, `ffmpeg_stalls_total`, `ffmpeg_slow_restarts_total`, `ffmpeg_killed_total`, `ffmpeg_spawn_failures_total`, `codec_fallbacks_total`, `write_errors_total` | counter | Stream trouble |
+| `ffmpeg_exits_total{reason}` | counter | ffmpeg runs that ended, classified: `write-error`, `disk-full`, `stall`, `slow`, `killed`, `exit-error`, `demux-error`, `stream-ended`. A rising `demux-error` share points at the origin failing playlist reloads. |
 | `ffmpeg_stderr_suppressed_total{reason}` | counter | Benign ffmpeg stderr lines dropped before logging (`reason="duplicate_moov"`; see Troubleshooting). |
 | `ffmpeg_cpu_seconds_total{id}`, `ffmpeg_memory_rss_bytes{id}` | per stream | Resource use of the ffmpeg children |
 | `uploads_total{result}`, `upload_bytes_total`, `upload_duration_seconds` (histogram 1 s – 1 h), `uploads_pending`, `upload_pending_bytes`, `uploads_in_progress`, `uploads_blocked`, `upload_oldest_pending_age_seconds`, `recordings_failed` | | Upload pipeline |

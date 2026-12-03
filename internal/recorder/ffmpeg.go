@@ -42,6 +42,7 @@ type activeRecording struct {
 	bytes    atomic.Int64 // bytes in the file
 	runBytes atomic.Int64 // bytes written by the current ffmpeg run
 	lastData atomic.Int64 // unix nanoseconds of the last write
+	runMedia atomic.Int64 // media time (ns) of the complete frames written by the current run
 	running  atomic.Bool
 	pid      atomic.Int64
 	writeErr atomic.Pointer[error]
@@ -56,12 +57,13 @@ type activeRecording struct {
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the supervisor goroutine exits
 
-	supervised   bool // supervisor started
-	stopping     bool // stop requested; removed from active map
-	recovered    bool // resumed from a sidecar after a restart
-	copyFailures int  // consecutive copy-mode runs rejected by the muxer
-	safeArgs     bool // ffmpeg rejected an optional option: use the minimal command line
-	stallKilled  atomic.Bool
+	supervised   bool        // supervisor started
+	stopping     bool        // stop requested; removed from active map
+	recovered    bool        // resumed from a sidecar after a restart
+	copyFailures int         // consecutive copy-mode runs rejected by the muxer
+	safeArgs     bool        // ffmpeg rejected an optional option: use the minimal command line
+	stallKilled  atomic.Bool // the stall watchdog killed the current run
+	slowKilled   atomic.Bool // the slow-stream watchdog killed the current run
 	savedBytes   int64
 
 	// Video companion failure attribution (supervise goroutine only; see
@@ -165,6 +167,7 @@ func (w *captureWriter) onFrame(b []byte, h adts.Header) {
 	rs.frames++
 	rs.seconds += h.Duration()
 	rs.mu.Unlock()
+	w.ar.runMedia.Add(int64(h.Duration() * float64(time.Second)))
 }
 
 // onJunk writes bytes that are not part of a complete frame straight through so
@@ -205,6 +208,7 @@ func (ar *activeRecording) beginRun(anchor time.Time, source string) {
 	ar.run.bytes = 0
 	ar.run.frames = 0
 	ar.run.seconds = 0
+	ar.runMedia.Store(0)
 	ar.run.started = false
 	ar.run.closed = false
 	ar.run.videoFile = ""
@@ -1168,6 +1172,7 @@ func (m *Manager) supervise(ar *activeRecording) {
 		// after a stalled run, must not inherit stallKilled and be mislabelled
 		// "stall" by classifyExit.
 		ar.stallKilled.Store(false)
+		ar.slowKilled.Store(false)
 		runErr := m.runFFmpegOnce(ctx, ar, &snap, codec, restart, video)
 		ran := time.Since(started)
 		runBytes := ar.runBytes.Load()
@@ -1186,8 +1191,14 @@ func (m *Manager) supervise(ar *activeRecording) {
 			werr = *p
 		}
 		diskFull := werr != nil && isDiskFull(werr)
-		killed := wasKilled(runErr) && !ar.stallKilled.Load() // our own escalation is not an OOM kill
-		stallKilled := ar.stallKilled.Load()
+		var watchdog string
+		switch {
+		case ar.stallKilled.Load():
+			watchdog = "stall"
+		case ar.slowKilled.Load():
+			watchdog = "slow"
+		}
+		killed := wasKilled(runErr) && watchdog == "" // our own escalation is not an OOM kill
 
 		// Read the filtered stderr once (each call locks the buffer): the last
 		// meaningful line, the last error-level line (preferred for diagnosis)
@@ -1196,7 +1207,7 @@ func (m *Manager) supervise(ar *activeRecording) {
 		errorLine := ar.stderr.LastErrorLine()
 		videoLine := ar.stderr.VideoErrorLine()
 		suppressed := ar.stderr.suppressedRun()
-		reason := classifyExit(runErr, werr, diskFull, killed, stallKilled, errorLine)
+		reason := classifyExit(runErr, werr, diskFull, killed, watchdog, errorLine)
 
 		// base mirrors LastError's human prefix so RecordLastError reads the same.
 		var base string
@@ -1470,18 +1481,19 @@ func (m *Manager) trimTail(ar *activeRecording) {
 }
 
 // classifyExit maps one ffmpeg run's outcome to a stable reason label. Order of
-// precedence: write errors first (disk-full before write-error), then stall, a
+// precedence: write errors first (disk-full before write-error), then a kill by
+// one of our watchdogs (watchdog: "stall" or "slow", "" for none), a
 // SIGKILL we did not send, a non-zero exit, an exit-0 that trailed an "Error
 // during demuxing" line (transient live-reload failure, fact 0.3), and finally
 // a genuine stream end.
-func classifyExit(runErr, werr error, diskFull, killed, stallKilled bool, errorLine string) (reason string) {
+func classifyExit(runErr, werr error, diskFull, killed bool, watchdog, errorLine string) (reason string) {
 	switch {
 	case diskFull:
 		return "disk-full"
 	case werr != nil:
 		return "write-error"
-	case stallKilled:
-		return "stall"
+	case watchdog != "":
+		return watchdog
 	case killed:
 		return "killed"
 	case runErr != nil:
@@ -1586,6 +1598,16 @@ func (m *Manager) runFFmpegOnce(ctx context.Context, ar *activeRecording, snap *
 	if snap.StallTimeout != nil && snap.StallTimeout.D() >= 5*time.Second {
 		stall = snap.StallTimeout.D()
 	}
+	// Slow-stream watchdog: a run that writes, but far less audio than the
+	// wall-clock time it takes, loses the recording just the same.
+	ratio := m.cfg.FFmpegMinProgressRatio
+	if snap.MinProgressRatio != nil {
+		ratio = *snap.MinProgressRatio
+	}
+	progress := progressWindow{window: m.cfg.FFmpegProgressWindow}
+	if progress.window <= 0 {
+		ratio = 0
+	}
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
 	go func() {
@@ -1616,6 +1638,24 @@ func (m *Manager) runFFmpegOnce(ctx context.Context, ar *activeRecording, snap *
 					ar.s.Stalls++
 					m.mu.Unlock()
 					ar.stallKilled.Store(true)
+					pcancel()
+					return
+				}
+				if ratio <= 0 {
+					continue
+				}
+				media := time.Duration(ar.runMedia.Load())
+				produced, elapsed, full := progress.observe(time.Now(), media)
+				if full && tooSlow(produced, elapsed, ratio) {
+					m.log.Warn("ffmpeg too slow, restarting", "id", ar.s.ID, "pid", cmd.Process.Pid,
+						"produced", produced.Truncate(time.Millisecond).String(),
+						"window", elapsed.Truncate(time.Second).String(), "minRatio", ratio,
+						"stderr", ar.stderr.Last())
+					m.met.FFmpegSlowRestartsTotal.Inc()
+					m.mu.Lock()
+					ar.s.SlowRestarts++
+					m.mu.Unlock()
+					ar.slowKilled.Store(true)
 					pcancel()
 					return
 				}

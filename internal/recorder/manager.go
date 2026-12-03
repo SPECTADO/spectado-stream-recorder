@@ -1160,6 +1160,7 @@ type RecordingView struct {
 	Bytes            int64      `json:"bytes"`
 	Restarts         int        `json:"restarts"`
 	Stalls           int        `json:"stalls"`
+	SlowRestarts     int        `json:"slowRestarts,omitempty"`
 	WriteErrors      int        `json:"writeErrors,omitempty"`
 	FFmpegRunning    bool       `json:"ffmpegRunning"`
 	PID              int        `json:"pid,omitempty"`
@@ -1218,7 +1219,7 @@ func (m *Manager) Recordings() []RecordingView {
 			ID: s.ID, SessionID: s.SessionID, Name: s.Name, State: s.State, FinishReason: s.FinishReason,
 			Source: RedactURL(s.Source), Type: s.Type, Codec: s.Codec, ResolvedCodec: s.ResolvedCodec,
 			Start: s.Start, End: s.End, SessionStart: s.SessionStart, SessionEnd: s.SessionEnd,
-			Bytes: s.Bytes, Restarts: s.Restarts, Stalls: s.Stalls, WriteErrors: s.WriteErrors,
+			Bytes: s.Bytes, Restarts: s.Restarts, Stalls: s.Stalls, SlowRestarts: s.SlowRestarts, WriteErrors: s.WriteErrors,
 			LastError: redactLine(s.LastError), RecordLastError: redactLine(s.RecordLastError),
 			ScheduleNote: s.ScheduleNote, Key: s.Key,
 			DurationSeconds: s.DurationSeconds,

@@ -43,6 +43,7 @@ type Metrics struct {
 	FFmpegCPUSeconds            *prometheus.CounterVec // id
 	FFmpegRSS                   *prometheus.GaugeVec   // id
 	FFmpegStallsTotal           prometheus.Counter
+	FFmpegSlowRestartsTotal     prometheus.Counter
 	FFmpegKilledTotal           prometheus.Counter
 	FFmpegSpawnFailuresTotal    prometheus.Counter
 	FFmpegProcesses             prometheus.Gauge
@@ -184,7 +185,7 @@ func New(version string) *Metrics {
 	m.RecordingLastData = gaugeVec("recording_last_data_timestamp_seconds", "Unix time when data last arrived for the recording id.", "id")
 	m.FFmpegRestartsTotal = counterVec("ffmpeg_restarts_total", "ffmpeg restarts per recording id.", "id")
 	m.FFmpegExitsTotal = counterVec("ffmpeg_exits_total", "ffmpeg runs that ended, by classified reason.", "reason")
-	for _, r := range []string{"write-error", "disk-full", "stall", "killed", "exit-error", "demux-error", "stream-ended"} {
+	for _, r := range []string{"write-error", "disk-full", "stall", "slow", "killed", "exit-error", "demux-error", "stream-ended"} {
 		m.FFmpegExitsTotal.WithLabelValues(r)
 	}
 	m.FFmpegStderrSuppressedTotal = counterVec("ffmpeg_stderr_suppressed_total", "Benign ffmpeg stderr lines dropped, by reason.", "reason")
@@ -194,6 +195,7 @@ func New(version string) *Metrics {
 	m.FFmpegCPUSeconds = counterVec("ffmpeg_cpu_seconds_total", "CPU time consumed by the ffmpeg processes of a recording id (accumulated across restarts).", "id")
 	m.FFmpegRSS = gaugeVec("ffmpeg_memory_rss_bytes", "Resident memory of the current ffmpeg process per recording id.", "id")
 	m.FFmpegStallsTotal = counter("ffmpeg_stalls_total", "ffmpeg processes killed because no data arrived within the stall timeout.")
+	m.FFmpegSlowRestartsTotal = counter("ffmpeg_slow_restarts_total", "ffmpeg processes killed because they produced too little audio over FFMPEG_PROGRESS_WINDOW (below FFMPEG_MIN_PROGRESS_RATIO).")
 	m.FFmpegKilledTotal = counter("ffmpeg_killed_total", "ffmpeg processes that died from SIGKILL not sent by the recorder (OOM killer?).")
 	m.FFmpegSpawnFailuresTotal = counter("ffmpeg_spawn_failures_total", "Failed attempts to start an ffmpeg process (fork/exec errors).")
 	m.FFmpegProcesses = gauge("ffmpeg_processes", "Currently running ffmpeg processes.")

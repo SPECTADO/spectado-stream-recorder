@@ -69,6 +69,8 @@ type Config struct {
 	FFmpegUserAgent         string
 	FFmpegRWTimeout         time.Duration // network read/write timeout passed to ffmpeg/ffprobe
 	FFmpegStallTimeout      time.Duration
+	FFmpegProgressWindow    time.Duration
+	FFmpegMinProgressRatio  float64
 	FFmpegRestartBackoffMin time.Duration
 	FFmpegRestartBackoffMax time.Duration
 	FFmpegStopGrace         time.Duration
@@ -146,6 +148,8 @@ func Load() (*Config, error) {
 	c.FFmpegUserAgent = envString("FFMPEG_USER_AGENT", "spectado-stream-recorder/1.0")
 	c.FFmpegRWTimeout = envDuration(&errs, "FFMPEG_RW_TIMEOUT", 10*time.Second)
 	c.FFmpegStallTimeout = envDuration(&errs, "FFMPEG_STALL_TIMEOUT", 60*time.Second)
+	c.FFmpegProgressWindow = envDuration(&errs, "FFMPEG_PROGRESS_WINDOW", 2*time.Minute)
+	c.FFmpegMinProgressRatio = envFloat(&errs, "FFMPEG_MIN_PROGRESS_RATIO", 0.5)
 	c.FFmpegRestartBackoffMin = envDuration(&errs, "FFMPEG_RESTART_BACKOFF_MIN", time.Second)
 	c.FFmpegRestartBackoffMax = envDuration(&errs, "FFMPEG_RESTART_BACKOFF_MAX", 30*time.Second)
 	c.FFmpegStopGrace = envDuration(&errs, "FFMPEG_STOP_GRACE", 5*time.Second)
@@ -214,6 +218,12 @@ func Load() (*Config, error) {
 	}
 	if c.FFmpegStallTimeout < 5*time.Second {
 		errs = append(errs, errors.New("FFMPEG_STALL_TIMEOUT must be at least 5s"))
+	}
+	if c.FFmpegProgressWindow < 30*time.Second {
+		errs = append(errs, errors.New("FFMPEG_PROGRESS_WINDOW must be at least 30s"))
+	}
+	if c.FFmpegMinProgressRatio < 0 || c.FFmpegMinProgressRatio > 1 {
+		errs = append(errs, errors.New("FFMPEG_MIN_PROGRESS_RATIO must be between 0 and 1 (0 = off)"))
 	}
 	if c.FFmpegRWTimeout < time.Second {
 		errs = append(errs, errors.New("FFMPEG_RW_TIMEOUT must be at least 1s"))
@@ -374,6 +384,19 @@ func envInt(errs *[]error, key string, def int) int {
 		return def
 	}
 	return n
+}
+
+func envFloat(errs *[]error, key string, def float64) float64 {
+	v, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s: invalid number %q", key, v))
+		return def
+	}
+	return f
 }
 
 func envBool(errs *[]error, key string, def bool) bool {

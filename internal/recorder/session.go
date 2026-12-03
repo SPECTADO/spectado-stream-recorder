@@ -102,13 +102,15 @@ type Session struct {
 	StartEarly   *schedule.Duration `json:"startEarly,omitempty"`   // per-item override
 	StopLate     *schedule.Duration `json:"stopLate,omitempty"`     // per-item override
 	StallTimeout *schedule.Duration `json:"stallTimeout,omitempty"` // per-item override
-	InsecureTLS  bool               `json:"insecureTLS,omitempty"`
-	Key          string             `json:"key"`                   // final object key
-	KeyTemplate  string             `json:"keyTemplate,omitempty"` // explicit key from the schedule item, if any
-	Codec        string             `json:"codec"`                 // requested: auto|aac|copy
-	Bitrate      string             `json:"bitrate,omitempty"`
-	Headers      map[string]string  `json:"headers,omitempty"`
-	StreamInfo   json.RawMessage    `json:"streamInfo,omitempty"` // opaque, from the schedule item (latest known)
+	// MinProgressRatio is the per-item override of FFMPEG_MIN_PROGRESS_RATIO (0 = off).
+	MinProgressRatio *float64          `json:"minProgressRatio,omitempty"`
+	InsecureTLS      bool              `json:"insecureTLS,omitempty"`
+	Key              string            `json:"key"`                   // final object key
+	KeyTemplate      string            `json:"keyTemplate,omitempty"` // explicit key from the schedule item, if any
+	Codec            string            `json:"codec"`                 // requested: auto|aac|copy
+	Bitrate          string            `json:"bitrate,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	StreamInfo       json.RawMessage   `json:"streamInfo,omitempty"` // opaque, from the schedule item (latest known)
 
 	ResolvedCodec string     `json:"resolvedCodec,omitempty"` // aac|copy after probing
 	SessionStart  time.Time  `json:"sessionStart"`
@@ -119,6 +121,7 @@ type Session struct {
 	TrimmedBytes  int64      `json:"trimmedBytes,omitempty"`
 	Restarts      int        `json:"restarts"`
 	Stalls        int        `json:"stalls"`
+	SlowRestarts  int        `json:"slowRestarts,omitempty"`
 	WriteErrors   int        `json:"writeErrors,omitempty"`
 	FinishReason  string     `json:"finishReason,omitempty"`
 	LastError     string     `json:"lastError,omitempty"`
@@ -282,6 +285,7 @@ func (s *Session) applyItem(it schedule.Item) (sourceChanged bool) {
 	s.StartEarly = it.StartEarly
 	s.StopLate = it.StopLate
 	s.StallTimeout = it.StallTimeout
+	s.MinProgressRatio = it.MinProgressRatio
 	s.InsecureTLS = it.InsecureTLS
 	s.StreamInfo = it.StreamInfo
 	if it.Codec != "" {
