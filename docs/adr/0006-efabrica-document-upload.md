@@ -103,8 +103,10 @@ carries it verbatim.
   `-2`/`.aac` keys, in the crash window between a 2xx and the sidecar fsync,
   and when a timeout or shutdown hits after the server accepted the file.
 * Success is judged by a 2xx status only; a 200 with an error body counts as
-  delivered. Server limits (size, title length, mime types) are unknown;
-  title and description are capped at 255 and 8000 characters as a guess.
+  delivered. The title is capped at 255 characters, the limit eFabrica
+  confirmed (2026-12-03). The other server limits (size, description length,
+  mime types) are unknown; the description is capped at 8000 characters as a
+  guess.
 * A wrong token or URL not fixed within about 24 h loses the eFabrica document
   of every recording of that period (counted and alerted, not re-sent).
 * The retry gate is in memory: a restart triggers one immediate attempt (and

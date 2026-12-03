@@ -33,8 +33,9 @@ var (
 )
 
 const (
-	// Server limits are not documented; these keep a runaway streamInfo from
-	// producing a request the server refuses (which would abandon the step).
+	// These keep a runaway streamInfo from producing a request the server
+	// refuses (which would abandon the step). The title limit of 255
+	// characters is confirmed by eFabrica; the description limit is a guess.
 	maxEFabricaTitleRunes       = 255
 	maxEFabricaDescriptionRunes = 8000
 )
