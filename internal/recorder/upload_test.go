@@ -1,7 +1,9 @@
 package recorder
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1802,5 +1804,94 @@ func TestVideoGiveUpKeepsSessionsTheStoredCompanionHolds(t *testing.T) {
 	}
 	if ok, verr, _ := videoFields(m, c.SessionID); ok || !strings.Contains(verr, "video build failed") {
 		t.Errorf("C: videoUploaded=%v videoError=%q, want false and the build failure", ok, verr)
+	}
+}
+
+// lockedBuffer is an io.Writer safe for the concurrent writes of a logger.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// duplicateTopLevelKeys returns the top-level keys that occur more than once in
+// one JSON object. encoding/json would silently keep only the last of them.
+func duplicateTopLevelKeys(t *testing.T, line string) []string {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(line))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("not a JSON object: %q", line)
+	}
+	seen := map[string]bool{}
+	var dups []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		k := tok.(string)
+		if seen[k] {
+			dups = append(dups, k)
+		}
+		seen[k] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+	}
+	return dups
+}
+
+// TestUploadLogsHaveNoDuplicateFields: the upload logger already carries the
+// recording's "key", so a line must name the object it writes under another
+// field. A repeated field reaches log pipelines as one of the two values only.
+func TestUploadLogsHaveNoDuplicateFields(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fallback=%v", fallback), func(t *testing.T) {
+			dir := t.TempDir()
+			start := time.Now().Add(-2 * time.Hour)
+			key := start.UTC().Format("2006-01-02") + "/a.m4a"
+			seedFinalized(t, dir, "a", "a_20260101T000000Z", start, key, 30)
+
+			out := &lockedBuffer{}
+			m := NewManager(testConfig(dir, "ffmpeg"), slog.New(slog.NewJSONHandler(out, nil)),
+				metrics.New("test"), &fakeUploader{}, "test")
+			rx := newFakeRemuxer()
+			m.SetRemuxer(rx)
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				m.Shutdown(ctx)
+			})
+			if fallback {
+				boom := errors.New("remux: ffmpeg exited 1")
+				rx.setErrs(boom, boom, boom)
+			}
+			m.Recover()
+			m.settle()
+
+			logs := out.String()
+			for _, msg := range []string{`"upload started"`, `"object stored"`, `"metadata document stored"`} {
+				if !strings.Contains(logs, msg) {
+					t.Fatalf("expected a %s line; logs:\n%s", msg, logs)
+				}
+			}
+			for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+				if dups := duplicateTopLevelKeys(t, line); len(dups) > 0 {
+					t.Errorf("duplicate fields %v in %s", dups, line)
+				}
+			}
+		})
 	}
 }

@@ -270,7 +270,7 @@ func (m *Manager) postToEFabrica(ctx context.Context, members []*uploadMember, k
 	delete(m.efabNext, key)
 	m.mu.Unlock()
 	m.met.EFabricaUploadsTotal.WithLabelValues("success").Inc()
-	log.Info("posted to eFabrica", "key", key, "bytes", size, "took", took.Truncate(time.Millisecond).String(),
+	log.Info("posted to eFabrica", "bytes", size, "took", took.Truncate(time.Millisecond).String(),
 		"title", doc.Title, "response", redactLine(resp))
 	return nil
 }
@@ -320,10 +320,10 @@ func (m *Manager) efabricaFailed(ctx context.Context, members []*uploadMember, k
 	if giveUp {
 		m.met.EFabricaUploadsTotal.WithLabelValues("abandoned").Inc()
 		log.Error("eFabrica upload abandoned; the recording is stored in S3 without an eFabrica document",
-			"key", key, "error", msg, "attempts", attempts)
+			"error", msg, "attempts", attempts)
 		return nil
 	}
-	log.Warn("eFabrica upload failed", "key", key, "error", msg, "attempt", attempts, "retryIn", wait.String())
+	log.Warn("eFabrica upload failed", "error", msg, "attempt", attempts, "retryIn", wait.String())
 	return &efabricaRetryError{msg: msg, wait: wait}
 }
 

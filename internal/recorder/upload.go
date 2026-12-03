@@ -1136,12 +1136,12 @@ func (m *Manager) uploadFallback(ctx context.Context, group []*Session, toAdd, p
 		stored, perr := parseRemoteObject(info)
 		if perr != nil || stored.recordingID != sum.recordingID || !manifestHasAll(stored, toAdd) {
 			log.Error("the fallback key already holds an object this recording may not replace; using a new key",
-				"key", fbKey, "error", perr)
+				"objectKey", fbKey, "error", perr)
 			return m.renameGroup(group, "remux-failed", log)
 		}
 		// Our own captures are already there: a previous attempt stored them and
 		// died before its sidecars said so. Converge instead of re-uploading.
-		log.Warn("the raw capture is already stored under the fallback key; completing without uploading", "key", fbKey)
+		log.Warn("the raw capture is already stored under the fallback key; completing without uploading", "objectKey", fbKey)
 		m.forgetKey(key)
 		done.duration = duration
 		members := append(toAdd, present...)
@@ -1179,7 +1179,7 @@ func (m *Manager) uploadFallback(ctx context.Context, group []*Session, toAdd, p
 		return err
 	}
 	log.Error("storing the raw ADTS capture instead of an .m4a after repeated remux failures",
-		"key", fbKey, "bytes", size)
+		"objectKey", fbKey, "bytes", size)
 	etag, err := m.putObject(ctx, out, fbKey, fallbackContentType, objMeta, "", size, log)
 	if err != nil {
 		return err
@@ -1227,7 +1227,7 @@ func (m *Manager) putObject(ctx context.Context, path, key, contentType string, 
 	uctx, cancel := context.WithTimeout(ctx, m.transferDeadline(size))
 	defer cancel()
 
-	log.Info("upload started", "key", key, "bytes", size, "replace", replaceETag != "")
+	log.Info("upload started", "objectKey", key, "bytes", size, "replace", replaceETag != "")
 	t0 := time.Now()
 	etag, err := m.up.Upload(uctx, path, key, contentType, meta, replaceETag)
 	if err != nil {
@@ -1246,7 +1246,7 @@ func (m *Manager) putObject(ctx context.Context, path, key, contentType string, 
 	}
 	m.met.UploadBytesTotal.Add(float64(size))
 	m.met.UploadDuration.Observe(took.Seconds())
-	log.Info("object stored", "key", key, "bytes", size, "etag", etag,
+	log.Info("object stored", "objectKey", key, "bytes", size, "etag", etag,
 		"duration", took.Truncate(time.Millisecond).String())
 	return etag, nil
 }
@@ -1285,7 +1285,7 @@ func (m *Manager) putMetadata(ctx context.Context, doc metadataDoc, dir, tmpID s
 	}
 	m.met.MetadataUploadsTotal.WithLabelValues("success").Inc()
 	m.met.UploadBytesTotal.Add(float64(len(data)))
-	log.Info("metadata document stored", "key", key, "bytes", len(data), "etag", etag)
+	log.Info("metadata document stored", "metadataKey", key, "bytes", len(data), "etag", etag)
 	return nil
 }
 
@@ -1372,7 +1372,7 @@ func (m *Manager) completeGroup(members []*uploadMember, key, etag string, c com
 		return failed
 	}
 	m.met.UploadsTotal.WithLabelValues("success").Inc()
-	log.Info("upload finished", "key", key, "sessions", len(members),
+	log.Info("upload finished", "sessions", len(members),
 		"duration", c.duration.Truncate(time.Millisecond).String())
 	return nil
 }
@@ -1664,7 +1664,7 @@ func (m *Manager) putVideo(ctx context.Context, path, key string, meta map[strin
 	}
 	uctx, cancel := context.WithTimeout(ctx, m.transferDeadline(size))
 	defer cancel()
-	log.Info("upload started", "key", key, "bytes", size, "replace", false)
+	log.Info("upload started", "objectKey", key, "bytes", size, "replace", false)
 	t0 := time.Now()
 	etag, err := m.up.Overwrite(uctx, path, key, videoContentType, meta)
 	if err != nil {
@@ -1673,7 +1673,7 @@ func (m *Manager) putVideo(ctx context.Context, path, key string, meta map[strin
 	took := time.Since(t0)
 	m.met.UploadBytesTotal.Add(float64(size))
 	m.met.UploadDuration.Observe(took.Seconds())
-	log.Info("object stored", "key", key, "bytes", size, "etag", etag,
+	log.Info("object stored", "objectKey", key, "bytes", size, "etag", etag,
 		"duration", took.Truncate(time.Millisecond).String())
 	return nil
 }
