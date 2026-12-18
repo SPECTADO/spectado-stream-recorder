@@ -37,7 +37,7 @@ const (
 // Finish reasons.
 const (
 	ReasonEnded      = "ended"      // scheduled end (+stop-late) passed
-	ReasonRemoved    = "removed"    // item disappeared from the schedule
+	ReasonRemoved    = "removed"    // item disappeared from the schedule before its end
 	ReasonRotated    = "rotated"    // MAX_SESSION_DURATION reached; a new session follows
 	ReasonSuperseded = "superseded" // an older unfinished session found next to a newer one
 	ReasonShutdown   = "shutdown"   // process stopping; session resumes on next start

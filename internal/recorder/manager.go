@@ -385,11 +385,16 @@ func (m *Manager) coveredLocked(it schedule.Item) bool {
 	return false
 }
 
+// noteRemovedAfterEnd starts the ScheduleNote of a recording whose item left
+// the schedule while its stop-late tail was still being recorded.
+const noteRemovedAfterEnd = "item removed from schedule after its end"
+
 // Reconcile applies the rules:
 //   - an active recording stops only when the latest known end (+stop-late)
 //     has passed or its item disappeared from a successfully loaded schedule
-//     (an item that merely became invalid keeps recording with its last good
-//     definition);
+//     before that end (an item that disappears after its end still records the
+//     stop-late tail, and one that merely became invalid keeps recording with
+//     its last good definition);
 //   - any schedule item inside its window that is not recording, and not
 //     already covered by a normally finished session, is started.
 func (m *Manager) Reconcile(now time.Time) {
@@ -443,13 +448,20 @@ func (m *Manager) Reconcile(now time.Time) {
 				present = false
 			}
 		}
-		stopLate := ar.s.effectiveStopLate(m.cfg.RecordStopLate)
+		stopAt := ar.s.End.Add(ar.s.effectiveStopLate(m.cfg.RecordStopLate))
+		// Schedulers commonly drop an item as soon as it ends; that must not
+		// cut off the stop-late tail. Only a removal before the end cancels.
+		if !present && !now.Before(ar.s.End) && now.Before(stopAt) && !strings.HasPrefix(ar.s.ScheduleNote, noteRemovedAfterEnd) {
+			ar.s.ScheduleNote = fmt.Sprintf("%s; recording continues until %s", noteRemovedAfterEnd, stopAt.UTC().Format(time.RFC3339))
+			m.log.Info("ended item removed from schedule; recording its stop-late tail", "id", id, "until", stopAt.UTC().Format(time.RFC3339))
+		}
 		switch {
-		case !present:
+		case !present && now.Before(ar.s.End):
 			m.stopLocked(ar, ReasonRemoved)
-		case !now.Before(ar.s.End.Add(stopLate)):
+		case !now.Before(stopAt):
 			m.stopLocked(ar, ReasonEnded)
-		case m.cfg.MaxSessionDuration > 0 && now.Sub(ar.s.SessionStart) >= m.cfg.MaxSessionDuration:
+		// No rotation without a schedule item: nothing would start the next part.
+		case present && m.cfg.MaxSessionDuration > 0 && now.Sub(ar.s.SessionStart) >= m.cfg.MaxSessionDuration:
 			m.stopLocked(ar, ReasonRotated)
 		case !ar.supervised:
 			m.startSupervisorLocked(ar)

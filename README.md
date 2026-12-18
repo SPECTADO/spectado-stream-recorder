@@ -10,7 +10,7 @@ container.
 * Schedule is a JSON document fetched periodically from a URL (default every 60 s).
   A failed fetch never changes anything: the last known good schedule stays in force.
 * A recording starts when an item's window opens and stops **only** when its
-  (latest known) end time has passed or the item disappears from the list.
+  (latest known) end time has passed or the item disappears from the list before its end.
 * Crash/restart safe: unfinished recordings resume (appending to the same file),
   finished ones are uploaded, nothing is deleted before the upload is verified.
 * Heartbeat, readiness, JSON state API and Prometheus metrics (recorder + system
@@ -226,7 +226,10 @@ Duplicate `id`s: the first wins. Duplicate explicit `key`s: the second is invali
 * **Stop**: an active recording stops only when
   1. the **latest known** `end + stopLate` has passed — end changes made while
      recording are applied immediately (later end → keeps recording, earlier end → stops); or
-  2. the item is **absent** from a *successfully fetched* schedule.
+  2. the item is **absent** from a *successfully fetched* schedule **before its
+     `end`**. An item that disappears after its `end` still records until
+     `end + stopLate` (and is not rotated meanwhile), so the scheduler may drop
+     ended items right away.
 * A changed `start` never affects a running recording. A changed `source` is
   applied at the next ffmpeg restart. An item that becomes *invalid* in a later
   fetch (typo) is **not** treated as removed — the recording continues with its last
@@ -1028,7 +1031,7 @@ server, Prometheus rules, Grafana dashboard).
 | `efabricaError` with `HTTP 413`/`415`/`422`, `efabricaAbandoned: true` | eFabrica refused the file (too large, wrong type, rejected title/description). Abandoned at once, no retry; the audio is in S3 — send it by hand. |
 | `recorder_efabrica_pending` > 0 for long, captures not deleted | eFabrica is unreachable or failing; see `lastError`/`efabricaAttempts`. Disk and `uploads_pending` stay up until it recovers or gives up. |
 | `/readyz` 503 | No schedule loaded yet (URL unreachable and no cache), disk below `MIN_FREE_DISK`, or shutting down. |
-| Recording stopped unexpectedly | `finishReason`: `ended` (end passed — check `end`/`stopLate`), `removed` (item absent from a successful fetch), `rotated` (`MAX_SESSION_DURATION`). |
+| Recording stopped unexpectedly | `finishReason`: `ended` (end passed — check `end`/`stopLate`), `removed` (item absent from a successful fetch before its `end`), `rotated` (`MAX_SESSION_DURATION`). |
 | `another recorder instance is already using DATA_DIR` | Two containers share the volume — run one per data directory. |
 | `remuxFailures` climbing, `recorder_remux_total{result="failure"}` | ffmpeg rejected the input (corrupt tail, unsupported parameters) — check the recording's `lastError` for ffmpeg's last stderr line. After 3 consecutive failures the recording is uploaded raw as a `.aac` fallback (`remux-failed=true` metadata, `recorder_upload_fallback_total`) so it is not lost; remux it by hand once the cause is fixed. |
 | `recorder_remux_total{result="nospace"}` rising, uploads not progressing | Not enough free disk for the remux/merge temp files (`MIN_FREE_DISK` protects new recordings, not necessarily a remux mid-backlog) — free space or grow the volume; this is retried without counting as a remux failure. |

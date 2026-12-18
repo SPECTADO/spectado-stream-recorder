@@ -692,6 +692,60 @@ func TestRemovedItemStops(t *testing.T) {
 	}
 }
 
+// A scheduler that drops items as soon as they end must not cut off the
+// stop-late tail, and MAX_SESSION_DURATION must not either: without an item
+// nothing would start the next part.
+func TestItemRemovedAfterEndRecordsStopLateTail(t *testing.T) {
+	m, _ := newTestManager(t, &fakeUploader{})
+	m.cfg.MaxSessionDuration = time.Minute
+	now := time.Now()
+	end := now.Add(-time.Second)
+	late := schedule.Duration(5 * time.Minute)
+	it := item("a", now.Add(-time.Hour), end)
+	it.StopLate = &late
+	m.SetSchedule(sched(it))
+	ar := m.activeFor("a")
+	if ar == nil {
+		t.Fatal("not started")
+	}
+	waitFor(t, 5*time.Second, "data", func() bool { return ar.bytes.Load() > 0 })
+
+	m.SetSchedule(sched()) // ended and gone from the schedule
+	m.Reconcile(end.Add(5*time.Minute - time.Second))
+	m.mu.Lock()
+	stopping, note := ar.stopping, ar.s.ScheduleNote
+	m.mu.Unlock()
+	if stopping || m.activeFor("a") != ar {
+		t.Fatal("recording must continue until end + stopLate")
+	}
+	if !strings.HasPrefix(note, noteRemovedAfterEnd) {
+		t.Fatalf("schedule note = %q", note)
+	}
+
+	m.Reconcile(end.Add(5 * time.Minute))
+	m.settle()
+	if st, reason := m.sessionState(ar.s.SessionID); st != StateUploaded || reason != ReasonEnded {
+		t.Fatalf("state=%s reason=%s", st, reason)
+	}
+}
+
+// A removal before the end is a cancellation: stopLate does not apply.
+func TestItemRemovedBeforeEndIgnoresStopLate(t *testing.T) {
+	m, _ := newTestManager(t, &fakeUploader{})
+	m.cfg.RecordStopLate = 5 * time.Minute
+	now := time.Now()
+	m.SetSchedule(sched(item("a", now.Add(-time.Second), now.Add(time.Minute))))
+	ar := m.activeFor("a")
+	if ar == nil {
+		t.Fatal("not started")
+	}
+	m.SetSchedule(sched())
+	m.settle()
+	if _, reason := m.sessionState(ar.s.SessionID); reason != ReasonRemoved {
+		t.Fatalf("reason=%s, want %s", reason, ReasonRemoved)
+	}
+}
+
 func TestInvalidItemKeepsRecording(t *testing.T) {
 	m, _ := newTestManager(t, &fakeUploader{})
 	now := time.Now()
